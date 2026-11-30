@@ -1,0 +1,115 @@
+// =====================================================================
+// Dashboard 1: Sales (B2C) — measures from the real model, cleaned for the demo.
+// Fact_Sales  = delivered orders by revenue date
+// Fact_Status = all orders by order month, with status (for return rate)
+// Metrik      = DATATABLE("Metrik", STRING, {{"Qty"},{"Revenue"},{"DPP"}})
+//               a disconnected table: the user picks which number to show
+// =====================================================================
+
+Total Qty      = SUM ( Fact_Sales[Qty] )
+Total Revenue  = SUM ( Fact_Sales[Revenue] )
+Total DPP      = SUM ( Fact_Sales[DPP] )            // tax base, without VAT
+Jumlah Order   = SUM ( Fact_Sales[Jumlah_Order] )
+Harga Rata-rata = DIVIDE ( [Total Revenue], [Total Qty] )
+
+// One metric switch for every visual: Qty / Revenue / DPP
+Nilai =
+SWITCH ( SELECTEDVALUE ( Metrik[Metrik], "Qty" ),
+    "Revenue", [Total Revenue],
+    "DPP",     [Total DPP],
+    [Total Qty] )
+
+// Average per month = total / months that really have data in the selection.
+// Example: year 2026 with data until October -> divide by 10, not by 12.
+// ALLSELECTED(Dim_Produk): every product row uses the SAME number of months,
+// so the products can be compared fairly in one table.
+Jumlah Bulan =
+CALCULATE (
+    COUNTROWS ( FILTER ( VALUES ( Dim_Date[Bulan Key] ),
+                         CALCULATE ( NOT ISEMPTY ( Fact_Sales ) ) ) ),
+    ALLSELECTED ( Dim_Produk ) )
+Avg/Month = DIVIDE ( [Nilai], [Jumlah Bulan] )
+
+Rank =
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && NOT ISBLANK ( [Nilai] ),
+     RANKX ( ALLSELECTED ( Dim_Produk[Produk] ), [Nilai], , DESC, Skip ) )
+
+Nilai Top 10 =
+VAR r = RANKX ( ALLSELECTED ( Dim_Produk[Produk] ), [Nilai], , DESC, Skip )
+RETURN IF ( NOT ISBLANK ( [Nilai] ) && r <= 10, [Nilai] )
+
+Nilai Top 10 Provinsi =
+VAR r = RANKX ( ALLSELECTED ( Fact_Sales[Provinsi] ), [Nilai], , DESC, Skip )
+RETURN IF ( NOT ISBLANK ( [Nilai] ) && r <= 10, [Nilai] )
+
+// ---------------------------------------------------------------------
+// Dynamic titles: a screenshot always says which filter it shows
+// ---------------------------------------------------------------------
+Data s.d. = FORMAT ( CALCULATE ( MAX ( Fact_Sales[Tanggal] ), REMOVEFILTERS () ), "dd mmm yyyy" )
+
+Judul Summary =
+"Penjualan per Produk per Bulan | "
+    & IF ( ISFILTERED ( Dim_Entity[Entity] ),
+           CONCATENATEX ( VALUES ( Dim_Entity[Entity] ), Dim_Entity[Entity], ", ", Dim_Entity[Entity], ASC ),
+           "Semua Entitas" )
+    & " | " & SELECTEDVALUE ( Metrik[Metrik], "Qty" )
+    & " | " & IF ( ISFILTERED ( Dim_Date[Bulan] ),
+                   CONCATENATEX ( VALUES ( Dim_Date[Bulan] ), Dim_Date[Bulan], ", ", Dim_Date[Bulan], ASC ),
+                   "Semua Bulan" )
+    & " | " & IF ( ISFILTERED ( Dim_Date[Tahun] ),
+                   CONCATENATEX ( VALUES ( Dim_Date[Tahun] ), Dim_Date[Tahun], ", ", Dim_Date[Tahun], ASC ),
+                   "Semua Tahun" )
+    & " | Data s.d. " & [Data s.d.]
+// Judul Minggu / Judul Wilayah / Judul Channel follow the same pattern.
+
+// ---------------------------------------------------------------------
+// Heatmap: one measure for 4 pages (month, week, region, channel).
+// It finds which column is on the matrix and scales colour to the max cell.
+// ---------------------------------------------------------------------
+Heatmap BG =
+VAR v = [Nilai]
+VAR mx =
+    SWITCH ( TRUE (),
+        ISINSCOPE ( Dim_Date[Bulan Tahun] ),
+            MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ),
+                               ALLSELECTED ( Dim_Date[Bulan Tahun], Dim_Date[Bulan Key] ) ), [Nilai] ),
+        ISINSCOPE ( Dim_Date[Minggu] ),
+            MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ),
+                               ALLSELECTED ( Dim_Date[Minggu], Dim_Date[Minggu Key] ) ), [Nilai] ),
+        ISINSCOPE ( Dim_Region[Region] ),
+            MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ), ALLSELECTED ( Dim_Region[Region] ) ), [Nilai] ),
+        ISINSCOPE ( Dim_Channel[Channel] ),
+            MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ), ALLSELECTED ( Dim_Channel[Channel] ) ), [Nilai] ) )
+VAR r = DIVIDE ( v, mx )
+RETURN
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && NOT ISBLANK ( mx ) && NOT ISBLANK ( v ),
+     SWITCH ( TRUE (),
+        r >= 0.8, "#1F5A2E",
+        r >= 0.6, "#3D8A44",
+        r >= 0.4, "#A6CF8B",
+        r >= 0.2, "#E3F1D8",
+                  "#F6FBF2" ) )
+// Heatmap Font: white text when r >= 0.6, dark text otherwise (readability)
+
+// ---------------------------------------------------------------------
+// Return rate — by ORDER month, from Fact_Status
+// ---------------------------------------------------------------------
+Order Delivered = CALCULATE ( SUM ( Fact_Status[Jumlah_Order] ), Fact_Status[Status] = "Delivered" )
+Order Returned  = CALCULATE ( SUM ( Fact_Status[Jumlah_Order] ), Fact_Status[Status] = "Returned" )
+Return Rate     = DIVIDE ( [Order Returned], [Order Delivered] + [Order Returned] )
+
+// Only show a return rate when there are at least 100 finished orders.
+// Otherwise a product with 2 orders and 1 return shows "50% return".
+RR Valid = IF ( [Order Delivered] + [Order Returned] >= 100, [Return Rate] )
+
+RR Top 10 =
+VAR r = RANKX ( ALLSELECTED ( Dim_Produk[Produk] ), [RR Valid], , DESC, Skip )
+RETURN IF ( NOT ISBLANK ( [RR Valid] ) && r <= 10, [RR Valid] )
+
+RR Heat BG =
+VAR v = [Return Rate]
+RETURN
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && ISINSCOPE ( Dim_Date[Bulan Tahun] ) && NOT ISBLANK ( v ),
+     SWITCH ( TRUE (), v >= 0.35, "#B03A2E", v >= 0.25, "#E6786B", v >= 0.15, "#F5B7B1", "#FDF2F1" ) )
+
+Revenue Teks = "Rp " & SUBSTITUTE ( FORMAT ( DIVIDE ( [Total Revenue], 1000000000 ), "#,0.00" ), ".", "," ) & " miliar"

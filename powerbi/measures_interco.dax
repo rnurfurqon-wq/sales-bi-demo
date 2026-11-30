@@ -1,0 +1,48 @@
+// =====================================================================
+// Dashboard 2: Intercompany sales (B2B, from Excel files) — cleaned for the demo.
+// Source: Excel files from sister companies, consolidated into one table.
+// Every row keeps Sumber_File, Sumber_Sheet and Baris_Excel (traceability).
+// Metrik = DATATABLE("Metrik", STRING, {{"Qty"},{"DPP (Rp)"}})
+// =====================================================================
+
+Total Qty = SUM ( Fact_Sales[Qty] )
+Total DPP = SUM ( Fact_Sales[DPP] )
+Nilai     = SWITCH ( SELECTEDVALUE ( Metrik[Metrik], "Qty" ), "DPP (Rp)", [Total DPP], [Total Qty] )
+
+Jumlah Bulan = CALCULATE ( DISTINCTCOUNT ( Fact_Sales[Periode] ), ALLSELECTED ( Dim_Produk ) )
+Avg/Month    = DIVIDE ( [Nilai], [Jumlah Bulan] )
+
+Rank =
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && NOT ISBLANK ( [Nilai] ),
+     RANKX ( ALLSELECTED ( Dim_Produk[Produk] ), [Nilai], , DESC, Skip ) )
+
+// Latest unit price of a product (price on its last invoice date)
+Harga Satuan =
+IF ( ISINSCOPE ( Dim_Produk[Produk] ),
+     VAR tgl = MAX ( Fact_Sales[Invoice_Date] )
+     RETURN CALCULATE ( MAX ( Fact_Sales[Unit_Price] ), Fact_Sales[Invoice_Date] = tgl ) )
+
+// A sales order = one customer + one PO number
+Jumlah SO      = COUNTROWS ( SUMMARIZE ( Fact_Sales, Fact_Sales[Customer], Fact_Sales[PO] ) )
+Produk Terjual = COUNTROWS ( SUMMARIZE ( Fact_Sales, Dim_Produk[Produk] ) )
+
+Nilai Top 10 =
+VAR r = RANKX ( ALLSELECTED ( Dim_Produk[Produk] ), [Nilai], , DESC, Skip )
+RETURN IF ( NOT ISBLANK ( [Nilai] ) && r <= 10, [Nilai] )
+
+// Same heatmap colour bands as dashboard 1, for month and for each SO
+Heatmap BG =
+VAR v = [Nilai]
+VAR mx = MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ), ALLSELECTED ( Fact_Sales[Bulan Tahun] ) ), [Nilai] )
+VAR r = DIVIDE ( v, mx )
+RETURN
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && ISINSCOPE ( Fact_Sales[Bulan Tahun] ) && NOT ISBLANK ( v ),
+     SWITCH ( TRUE (), r >= 0.8, "#1F5A2E", r >= 0.6, "#3D8A44", r >= 0.4, "#A6CF8B", r >= 0.2, "#E3F1D8", "#F6FBF2" ) )
+
+Heatmap SO BG =
+VAR v = [Nilai]
+VAR mx = MAXX ( CROSSJOIN ( ALLSELECTED ( Dim_Produk[Produk] ), ALLSELECTED ( Fact_Sales[SO_Label] ) ), [Nilai] )
+VAR r = DIVIDE ( v, mx )
+RETURN
+IF ( ISINSCOPE ( Dim_Produk[Produk] ) && ISINSCOPE ( Fact_Sales[SO_Label] ) && NOT ISBLANK ( v ),
+     SWITCH ( TRUE (), r >= 0.8, "#1F5A2E", r >= 0.6, "#3D8A44", r >= 0.4, "#A6CF8B", r >= 0.2, "#E3F1D8", "#F6FBF2" ) )
